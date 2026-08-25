@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout@v4（pin 完整 commit SHA，防供应链替换）
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: "1.23"
+
+      - name: gofmt check
+        run: |
+          out="$(gofmt -l .)"
+          if [[ -n "$out" ]]; then
+            echo "::error::gofmt 未通过: $out"; exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: go test (race)
+        run: go test -race ./...
+
+      - name: 危险操作静态扫描（flush ruleset / iptables / eval 等）
+        run: bash tests/safety_scan.sh
+
+      - name: shellcheck（安装器脚本静态检查）
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq shellcheck >/dev/null
+          shellcheck -S warning installer-template.sh
+
+      - name: fwx.sh 与模板同步检查（防 drift）
+        run: |
+          python3 build.py >/dev/null
+          git diff --exit-code -- fwx.sh installer-template.sh || {
+            echo "::error::fwx.sh 与 installer-template.sh 不同步，请运行 python3 build.py";
+            exit 1;
+          }
+
+  # 二进制分发：main 全部测试通过后，把全架构产物发布到 dist 分支（rolling latest）。
+  publish-dist:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      # actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: "1.23"
+
+      - name: 构建全架构二进制
+        run: ./scripts/build-release.sh dist
+
+      - name: 发布到 dist 分支（force-push，仅产物文件）
+        run: |
+          git config user.name "fwx-dist-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch origin dist || true
+          git checkout --orphan dist-new
+          git rm -r --cached --quiet . 2>/dev/null || true
+          cp dist/fwx-linux-* dist/SHA256SUMS .
+          git add -f fwx-linux-* SHA256SUMS
+          git commit -qm "dist: rebuild from ${GITHUB_SHA::7}"
+          git push -f origin dist-new:dist
+
+      - name: 验证 raw 分发地址真实可用
+        run: |
+          sleep 10
+          for f in fwx-linux-amd64 fwx-linux-arm64 SHA256SUMS; do
+            code=$(curl -sIL -o /dev/null -w '%{http_code}' \
+              "https://raw.githubusercontent.com/${{ github.repository }}/dist/$f")
+            [[ "$code" == "200" ]] || { echo "::error::分发地址不可用: $f -> HTTP $code"; exit 1; }
+            echo "  [OK] $f -> 200"
+          done
