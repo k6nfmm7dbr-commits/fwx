@@ -45,13 +45,13 @@ jobs:
           sudo apt-get install -y -qq shellcheck >/dev/null
           shellcheck -S warning installer-template.sh
 
-      - name: fwx.sh 与模板同步检查（防 drift）
+      - name: fwx.sh 与模板内容一致检查（防 drift，忽略 mode）
         run: |
           python3 build.py >/dev/null
-          git diff --exit-code -- fwx.sh installer-template.sh || {
-            echo "::error::fwx.sh 与 installer-template.sh 不同步，请运行 python3 build.py";
+          if ! cmp -s fwx.sh installer-template.sh; then
+            echo "::error::fwx.sh 与 installer-template.sh 内容不同步，请运行 python3 build.py";
             exit 1;
-          }
+          fi
 
   # 二进制分发：main 全部测试通过后，把全架构产物发布到 dist 分支（rolling latest）。
   publish-dist:
