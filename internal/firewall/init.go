@@ -3,6 +3,7 @@ package firewall
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/k6nfmm7dbr-commits/fwx/internal/config"
 	"github.com/k6nfmm7dbr-commits/fwx/internal/version"
@@ -19,9 +20,10 @@ import (
 // It NEVER flushes the ruleset, never deletes non-FWX tables, and if any step
 // would change existing rule semantics it aborts.
 func (s *Service) Initialize() error {
-	// Ensure /etc/fwx exists with sane perms.
-	if err := os.MkdirAll(config.Dir, 0o700); err != nil {
-		return fmt.Errorf("创建 %s: %w", config.Dir, err)
+	// Ensure FWX's state directory exists with sane perms. Use the directory of
+	// config.json (s.Path-aware, so tests can redirect to a temp dir).
+	if err := os.MkdirAll(dirOf(s.Path.ConfigPath), 0o700); err != nil {
+		return fmt.Errorf("创建配置目录: %w", err)
 	}
 
 	// Step 1: baseline snapshot (only if missing).
@@ -99,6 +101,10 @@ func (s *Service) VerifyBaselineIntact() error {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+func dirOf(p string) string {
+	return filepath.Dir(p)
 }
 
 func saveSnapshot(p config.Paths, line, json string) error {
